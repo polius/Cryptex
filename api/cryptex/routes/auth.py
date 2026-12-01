@@ -379,7 +379,7 @@ def device_key(body: DeviceKeyBody, request: Request) -> dict[str, Any]:
 def totp_setup(username: str) -> dict[str, str]:
     secret = pyotp.random_base32()
     brand = state.setting("brand_name")  # "Acme Cryptex" in the app's list, or just "Cryptex" before a name is set
-    return {"secret": secret, "uri": pyotp.TOTP(secret).provisioning_uri(username, issuer_name=f"{brand} Cryptex" if brand else "Cryptex")}
+    return {"secret": secret, "uri": pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name=f"{brand} Cryptex" if brand else "Cryptex")}
 
 
 def _base32_secret(v: str) -> str:
