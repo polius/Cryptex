@@ -152,6 +152,12 @@ answer_ct         = b64u(0x02 || ex_pub || ct || nonce || AES-GCM(wrap_key, nonc
 - An all-zero X25519 shared secret is rejected before use. ML-KEM's implicit rejection yields the wrong secret, which the AES-GCM tag catches.
 - The transcript binds the request, the answer, both requester public keys and the ML-KEM ciphertext into the key derivation and the AAD, so a server can't move an answer onto another request or swap either public key.
 
+### 4.3 Security level
+
+- `R` is 32 bytes (256 bits). `K` is the existing 16-byte link key: 128 bits, NIST Category 1 (about 64-bit work for Grover's algorithm). The ML-KEM-768 component is Category 3.
+- X25519 + ML-KEM-768 is one hybrid KEM, not a fallback: both shared secrets always go into the same HKDF input. X25519 covers a weakness in ML-KEM, and ML-KEM covers the quantum break of X25519; the envelope stays secure if either component holds. There is no path that uses either alone.
+- This section covers the request/answer envelope. The share format (§3) is symmetric and already quantum-resistant; transport security is outside the format.
+
 ## 5. Versioning
 
 - The share format is v1 (`cryptex/v1`); the request/answer format is v2 (`cryptex/v2`, route `/a2/`). The version string appears in every salt and AAD, so the two formats can never be confused.
