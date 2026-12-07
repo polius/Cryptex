@@ -7,9 +7,9 @@
     "update-snapshots": "playwright test --update-snapshots"
   },
   "devDependencies": {
-    "@axe-core/playwright": "4.14.0",
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.1",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.10",
     "hash-wasm": "^4.13.0",
     "typescript": "^7.0.2"
   }
