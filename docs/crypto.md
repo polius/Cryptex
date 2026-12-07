@@ -110,44 +110,53 @@ chunk_i  = AES-GCM(content_key, nonce_i, plaintext_i, aad)
 
 ## 4. Asking for a secret
 
-Someone makes a request link; whoever opens it sends them a secret, with or without an account. The answer is an ordinary secret (§3) whose link key only the requester can read.
+Someone makes a request link; whoever opens it sends them a secret, with or without an account. The answer is an ordinary secret (§3) whose link key only the requester can read. Requests use a hybrid X25519 + ML-KEM-768 envelope (v2). The v1 P-256 request format is retired: `/a/` links show a static page and cannot be answered.
 
 ### 4.1 The request
 
 ```
-R             = random(16)                             // the request link's key
-prk           = HKDF-Extract("cryptex/v1/ask/" || id, R)
+R             = random(32)                             // the request link's key
+prk           = HKDF-Extract("cryptex/v2/ask/" || id, R)
 ask_key       = Expand(prk, "ask")
 answer_token  = Expand(prk, "answer")
-link          = https://{host}/a/{id}#{b64u(R)}         // fragment is exactly 22 characters
-(d, Q)        = ECDH P-256 key pair, made by the requester's browser; d is kept with the request (account vault, or
-                this browser without an account)
-ask_ct        = b64u(nonce || AES-GCM(ask_key, nonce, JSON {"key": b64u(Q), "note"?: text}, aad = "cryptex/v1|ask|" || id))
+link          = https://{host}/a2/{id}#{b64u(R)}        // fragment is exactly 43 characters
+(x_priv, x_pub) = X25519 key pair
+(k_seed, k_pub) = ML-KEM-768 key pair from a 64-byte seed
+ask_pt        = JSON {"v": 2, "x": b64u(x_pub), "k": b64u(k_pub), "note"?: text}
+ask_ct        = b64u(nonce || AES-GCM(ask_key, nonce, ask_pt, aad = "cryptex/v2|ask|" || id))
 ```
 
-- `Q` is the 65-byte uncompressed point. It travels inside `ask_ct`, so the server, which never sees `R`, can't swap it for a key of its own.
+- The requester keeps `{v: 2, x: b64u(x_priv), k: b64u(k_seed)}` with the request (account vault, or this browser without an account). Only seeds are stored; the public halves are derived when the ask blob is made.
+- `x_pub` is 32 bytes and `k_pub` is 1184 bytes. They travel inside `ask_ct`, so the server, which never sees `R`, can't swap them for keys of its own.
 - `note` is optional: what the requester wrote for whoever answers (who they are, what they need), at most 1000 characters. Anyone with the link can read it; the server can't. It is shown as plain text, as the requester's own words.
-- The requester creates the request (the server assigns `id` and a manage token, §3.5), then seals it with `ask_ct` and `answer_hash = hex(SHA-256(answer_token))`.
+- The requester creates the request (the server assigns `id` and a manage token, §3.5), then seals it with `ask_ct` and `answer_hash = hex(SHA-256(answer_token))`. `ask_ct` is at most 16 KiB, enough for the public keys and the note.
 - Whoever holds the link sends `Authorization: Answer {b64u(answer_token)}` to read `ask_ct` and to start the answer. The link can't read the answer.
 
 ### 4.2 The answer
 
-The answer is a secret (§3) with its own ID `sid` and link key `K`. Its key is encrypted to `Q`:
+The answer is a secret (§3) with its own ID `sid` and link key `K`. Its key is encrypted to both requester public keys:
 
 ```
-(e, E)        = a new ECDH P-256 key pair, used once
-z             = ECDH(e, Q)                              // 32 bytes
-prk_a         = HKDF-Extract("cryptex/v1/answer/" || id || "/" || sid, z || E || Q)
-wrap_key      = Expand(prk_a, "answer")
-answer_ct     = b64u(E || nonce || AES-GCM(wrap_key, nonce, K, aad = "cryptex/v1|answer|" || id || "|" || sid))
+(ex_priv, ex_pub) = a new X25519 key pair, used once
+(ss_pq, ct)       = ML-KEM-768.encapsulate(k_pub)
+ss_x              = X25519(ex_priv, x_pub)              // 32 bytes
+transcript        = "cryptex/v2|answer|" || id || "|" || sid || "|" || SHA-256(x_pub || k_pub || ex_pub || ct)
+prk_a             = HKDF-Extract(salt = SHA-256(transcript), ikm = ss_x || ss_pq)
+wrap_key          = Expand(prk_a, "answer")
+answer_ct         = b64u(0x02 || ex_pub || ct || nonce || AES-GCM(wrap_key, nonce, K, aad = transcript))
 ```
 
-`answer_ct` goes with the answer's seal. The requester computes `z = ECDH(d, E)`, gets `K`, and opens `/s/{sid}#{b64u(K)}` like any link. A request takes one answer: the first one sealed. The answer expires with the request.
+`answer_ct` goes with the answer's seal; it is 1165 bytes, 1554 base64url characters. The requester computes `ss_x = X25519(x_priv, ex_pub)`, decapsulates `ct`, derives `wrap_key`, and opens `K`, then opens `/s/{sid}#{b64u(K)}` like any link. A request takes one answer: the first one sealed. The answer expires with the request.
+
+- The `0x02` prefix is a format sanity tag, not a dispatch mechanism: v2 is the only path.
+- An all-zero X25519 shared secret is rejected before use. ML-KEM's implicit rejection yields the wrong secret, which the AES-GCM tag catches.
+- The transcript binds the request, the answer, both requester public keys and the ML-KEM ciphertext into the key derivation and the AAD, so a server can't move an answer onto another request or swap either public key.
 
 ## 5. Versioning
 
-- The version string appears in every salt and AAD. A future v2 changes the route prefix (`/s2/`) and the string, so formats can never be confused.
-- The manifest carries `"v": 1` for content-level changes inside v1.
+- The share format is v1 (`cryptex/v1`); the request/answer format is v2 (`cryptex/v2`, route `/a2/`). The version string appears in every salt and AAD, so the two formats can never be confused.
+- The v1 request format (`/a/`, ECDH P-256) is retired. Old links render a static page; there is no decrypt path.
+- A future share format changes the route prefix (`/s2/`) and the string. The manifest carries `"v": 1` for content-level changes inside the share format.
 
 ## 6. Review checklist (for anyone reviewing an implementation)
 
@@ -157,4 +166,4 @@ answer_ct     = b64u(E || nonce || AES-GCM(wrap_key, nonce, K, aad = "cryptex/v1
 - [ ] Stream list and manifest checked against each other on reveal (§3.4): no missing, extra, reused or resized file (`reveal` must_fail cases).
 - [ ] Passphrase failures can't be triggered without the link key.
 - [ ] No secret material in logs, URLs other than fragments, or error messages.
-- [ ] A request's public key is taken only from inside `ask_ct` (§4.1), never from the server in the clear.
+- [ ] A request's X25519 and ML-KEM public keys are taken only from inside `ask_ct` (§4.1), never from the server in the clear; the answer rejects a missing `0x02` tag and an all-zero X25519 secret.

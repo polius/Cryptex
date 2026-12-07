@@ -1,8 +1,8 @@
-/** /a/:id#key: someone asked for a secret. Whoever has the link sends it once, no account needed; it's encrypted on
+/** /a2/:id#key: someone asked for a secret. Whoever has the link sends it once, no account needed; it's encrypted on
  *  this device for the person who asked (flows/request.ts). The key never leaves this page. */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError } from '../../api/client';
-import { parseLinkFragment } from '../../crypto/format';
+import { parseRequestFragment } from '../../crypto/format';
 import { answeredHere, markAnswered } from '../../flows/reveal';
 import { cancelUpload } from '../../flows/send';
 import { loadRequest, requestCode, sendAnswer, type Asked } from '../../flows/request';
@@ -46,7 +46,7 @@ export function Answer({ id }: { id: string }) {
   useViewFocus(s.k === 'loading' ? null : s.k);
 
   useEffect(() => {
-    const R = parseLinkFragment(location.hash.slice(1));
+    const R = parseRequestFragment(location.hash.slice(1));
     const here = answeredHere(id);
     if (!R) return setS(here ? { k: 'here', at: here } : { k: 'broken' });
     loadRequest(id, R).then((a) => setS({ k: 'ready', a }), (e) => {
