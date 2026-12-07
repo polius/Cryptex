@@ -8,7 +8,6 @@ from typing import Any
 
 import reference as ref
 from conftest import anon, chunk_files
-from cryptography.hazmat.primitives.asymmetric import ec
 from helpers import CHUNK
 
 from cryptex import db, jobs, manage
@@ -19,12 +18,16 @@ def ask(c, expires_in: int = 3600, headers: dict[str, str] | None = None) -> dic
     """Like the browser: create, then seal the public key under the link's key."""
     r = c.post("/api/v1/requests", json={"expires_in": expires_in}, headers=headers or {})
     assert r.status_code == 201, r.text
-    rid, R, d = r.json()["id"], os.urandom(16), ec.generate_private_key(ec.SECP256R1())
+    rid, R = r.json()["id"], os.urandom(32)
+    x_seed, k_seed = os.urandom(32), os.urandom(64)
+    x_pub, k_pub = ref.x25519_public(x_seed), ref.mlkem_public(k_seed)
     m = {"Authorization": f"Manage {r.json()['manage_token']}"}
-    a = ref.derive_ask(rid, R)
-    ask_ct = ref.seal_blob(a["ask_key"], "ask", rid, json.dumps({"key": ref.b64u(ref.raw_public(d))}).encode(), os.urandom(12))
+    a = ref.derive_ask_v2(rid, R)
+    ask_pt = json.dumps({"v": 2, "x": ref.b64u(x_pub), "k": ref.b64u(k_pub)}).encode()
+    ask_ct = ref.seal_ask_v2(a["ask_key"], rid, ask_pt, os.urandom(12))
     assert c.post(f"/api/v1/requests/{rid}/seal", json={"ask_ct": ask_ct, "answer_hash": a["answer_hash"]}, headers=m).status_code == 204
-    return {"id": rid, "R": R, "d": d, "m": m, "token": r.json()["manage_token"], "h": {"Authorization": f"Answer {ref.b64u(a['answer_token'])}"}}
+    return {"id": rid, "R": R, "x_seed": x_seed, "k_seed": k_seed, "x_pub": x_pub, "k_pub": k_pub, "m": m,
+            "token": r.json()["manage_token"], "h": {"Authorization": f"Answer {ref.b64u(a['answer_token'])}"}}
 
 
 def answer(b, q: dict[str, Any], text: str = "k7#Qp2-vR9mL", seal: bool = True, headers: dict[str, str] | None = None) -> dict[str, Any]:
@@ -32,7 +35,8 @@ def answer(b, q: dict[str, Any], text: str = "k7#Qp2-vR9mL", seal: bool = True, 
     r = b.get(f"/api/v1/requests/{q['id']}", headers=q["h"])
     assert r.status_code == 200, r.text
     assert set(r.json()) == {"ask_ct", "expires_at"}  # never who asks
-    asked = json.loads(ref.open_blob(ref.derive_ask(q["id"], q["R"])["ask_key"], "ask", q["id"], r.json()["ask_ct"]))
+    asked = json.loads(ref.open_ask_v2(ref.derive_ask_v2(q["id"], q["R"])["ask_key"], q["id"], r.json()["ask_ct"]))
+    assert asked["v"] == 2 and ref.unb64u(asked["x"]) == q["x_pub"] and ref.unb64u(asked["k"]) == q["k_pub"]
     pt = json.dumps({"v": 1, "items": [{"t": "note", "v": text}]}).encode()
     prefix = os.urandom(7)
     r = b.post(f"/api/v1/requests/{q['id']}/answer", headers={**q["h"], **(headers or {})},
@@ -46,7 +50,7 @@ def answer(b, q: dict[str, Any], text: str = "k7#Qp2-vR9mL", seal: bool = True, 
     out = {"id": sid, "K": K, "up": up, "asked": asked}
     if seal:
         body = {"meta_ct": ref.seal_blob(d["meta_key"], "meta", sid, b'{"title":null}', os.urandom(12)), "reveal_hash": d["reveal_hash"],
-                "answer_ct": ref.wrap_answer(q["id"], sid, K, ref.unb64u(asked["key"]))}
+                "answer_ct": ref.wrap_answer_v2_fresh(q["id"], sid, K, q["x_pub"], q["k_pub"])}
         out["seal"] = b.post(f"/api/v1/secrets/{sid}/seal", json=body, headers=up)
     return out
 
@@ -61,7 +65,7 @@ def mine(c, *qs: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def read_answer(c, q: dict[str, Any]) -> str:
     """Like Your links: the answer's key from the vault's private key, then an ordinary reveal."""
     a = mine(c, q)[q["id"]]["answer"]
-    K = ref.unwrap_answer(q["id"], a["id"], q["d"], a["key"])
+    K = ref.unwrap_answer_v2(q["id"], a["id"], q["x_seed"], q["k_seed"], a["key"])
     d = ref.derive_link(a["id"], K)
     r = anon(c).post(f"/api/v1/secrets/{a['id']}/reveal", headers={"Authorization": f"Reveal {ref.b64u(d['reveal_token'])}"})
     assert r.status_code == 200, r.text
@@ -84,12 +88,36 @@ def test_someone_without_an_account_answers_and_only_the_requester_reads_it(serv
     r = stranger.get(f"/api/v1/requests/{q['id']}", headers=q["h"])
     assert r.status_code == 410 and r.json()["error"]["reason"] == "answered"
     # The server never had the key: what it stores for the requester is encrypted to their key alone.
-    other = ec.generate_private_key(ec.SECP256R1())
     try:
-        ref.unwrap_answer(q["id"], got["answer"]["id"], other, got["answer"]["key"])
+        ref.unwrap_answer_v2(q["id"], got["answer"]["id"], os.urandom(32), os.urandom(64), got["answer"]["key"])
         raise AssertionError("another key opened the answer")
     except Exception as e:  # noqa: BLE001
         assert type(e).__name__ == "InvalidTag"
+
+
+def test_the_v2_blobs_fit_the_larger_limits_and_nothing_more(client):
+    # The ask blob carries a 1184-byte ML-KEM key plus a 1000-character note, so 16 KiB is enough, and bounded.
+    r = client.post("/api/v1/requests", json={"expires_in": 3600})
+    rid, R = r.json()["id"], os.urandom(32)
+    m = {"Authorization": f"Manage {r.json()['manage_token']}"}
+    a = ref.derive_ask_v2(rid, R)
+    pt = json.dumps({"v": 2, "x": ref.b64u(os.urandom(32)), "k": ref.b64u(os.urandom(1184)), "note": "x" * 1000}).encode()
+    ask_ct = ref.seal_ask_v2(a["ask_key"], rid, pt, os.urandom(12))
+    assert len(ask_ct) < 16 * 1024
+    assert client.post(f"/api/v1/requests/{rid}/seal", json={"ask_ct": ask_ct, "answer_hash": a["answer_hash"]}, headers=m).status_code == 204
+    r = client.post("/api/v1/requests", json={"expires_in": 3600})
+    a2 = ref.derive_ask_v2(r.json()["id"], os.urandom(32))
+    m2 = {"Authorization": f"Manage {r.json()['manage_token']}"}
+    assert client.post(f"/api/v1/requests/{r.json()['id']}/seal", headers=m2, json={
+        "ask_ct": "A" * (16 * 1024 + 1), "answer_hash": a2["answer_hash"]}).status_code == 400
+
+    # An answer wrap is 1554 base64url characters; 4096 leaves room and still bounds it.
+    q = ask(client)
+    ans = answer(anon(client), q, seal=False)
+    d = ref.derive_link(ans["id"], ans["K"])
+    body = {"meta_ct": ref.seal_blob(d["meta_key"], "meta", ans["id"], b"{}", os.urandom(12)),
+            "reveal_hash": d["reveal_hash"], "answer_ct": "A" * 4097}
+    assert anon(client).post(f"/api/v1/secrets/{ans['id']}/seal", json=body, headers=ans["up"]).status_code == 400
 
 
 def test_who_may_ask_is_who_may_create_links(server):
@@ -135,7 +163,7 @@ def test_an_answer_sealed_after_another_is_refused_and_deleted(client):
     d = ref.derive_link(a["id"], a["K"])
     r = anon(client).post(f"/api/v1/secrets/{a['id']}/seal", headers=a["up"], json={
         "meta_ct": ref.seal_blob(d["meta_key"], "meta", a["id"], b"{}", os.urandom(12)), "reveal_hash": d["reveal_hash"],
-        "answer_ct": ref.wrap_answer(q["id"], a["id"], a["K"], ref.raw_public(q["d"]))})
+        "answer_ct": ref.wrap_answer_v2_fresh(q["id"], a["id"], a["K"], q["x_pub"], q["k_pub"])})
     assert r.status_code == 410 and r.json()["error"]["reason"] == "answered"
     assert db.val("SELECT count(*) FROM secrets WHERE id = ?", a["id"]) == 0 and not chunk_files()
 
@@ -231,7 +259,7 @@ def test_whoever_answers_can_add_a_passphrase(client):
     d, pp = ref.derive_link(sid, K), ref.derive_passphrase(sid, K, "copper-lantern", salt)
     assert b.put(f"/api/v1/secrets/{sid}/chunks/0/0", content=ref.stream_encrypt(pp["content_key"], sid, 0, prefix, pt)[0], headers=up).status_code == 204
     seal = {"meta_ct": ref.seal_blob(d["meta_key"], "meta", sid, b"{}", os.urandom(12)), "reveal_hash": d["reveal_hash"],
-            "answer_ct": ref.wrap_answer(q["id"], sid, K, ref.raw_public(q["d"]))}
+            "answer_ct": ref.wrap_answer_v2_fresh(q["id"], sid, K, q["x_pub"], q["k_pub"])}
     assert b.post(f"/api/v1/secrets/{sid}/seal", json=seal, headers=up).status_code == 400  # the passcheck is required
     assert b.post(f"/api/v1/secrets/{sid}/seal", json={**seal, "passcheck_hash": pp["passcheck_hash"]}, headers=up).status_code == 200
     assert mine(client, q)[q["id"]]["answer"]["passphrase"] is True

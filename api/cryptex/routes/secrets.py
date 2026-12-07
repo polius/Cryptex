@@ -43,7 +43,7 @@ class SealSecret(Body):
     meta_ct: str = Field(max_length=2048)
     reveal_hash: str
     passcheck_hash: str | None = None
-    answer_ct: str | None = Field(None, max_length=512)  # an answer to a request: its link key for the requester (§4)
+    answer_ct: str | None = Field(None, max_length=4096)  # an answer to a request: its link key for the requester (§4)
 
 
 def manifest_cap() -> int:
