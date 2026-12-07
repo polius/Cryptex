@@ -8,7 +8,6 @@
 <h1>Cryptex</h1>
 
 <p><strong>Share passwords, keys and files through links that are encrypted in your browser.</strong></p>
-<p><strong>Post-quantum request links</strong> use hybrid X25519 + ML-KEM-768 key exchange.</p>
 
 <p>
   <a href="https://github.com/polius/Cryptex/actions/workflows/ci.yml"><img src="https://github.com/polius/Cryptex/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
