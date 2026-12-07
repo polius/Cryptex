@@ -198,51 +198,152 @@ export async function streamDecrypt(rawKey: Uint8Array, id: string, stream: numb
   return concat(...parts);
 }
 
-// ------------------------------------------------------------------ §4 asking for a secret
-export interface AskKeys {
+// ------------------------------------------------------------------ §4 asking for a secret (v2: X25519 + ML-KEM-768)
+export const REQ_VERSION = 'cryptex/v2';
+
+/** The requester's secret seeds (kept in the account vault, or this browser). Public halves are derived from them. */
+export interface RequestKeyV2 {
+  v: 2;
+  x: string; // b64u 32-byte X25519 private seed
+  k: string; // b64u 64-byte ML-KEM-768 seed
+}
+
+export interface RequestPubV2 {
+  x: Bytes; // 32-byte X25519 public key
+  k: Bytes; // 1184-byte ML-KEM-768 public key
+}
+
+export interface AskKeysV2 {
   askKey: Bytes;
   answerToken: Bytes;
   answerHash: string;
 }
 
+// Loaded only by the /a2/ request flow: /s/ and the main bundle stay as small as they were.
+async function pq() {
+  const [{ ml_kem768 }, { x25519 }] = await Promise.all([
+    import('@noble/post-quantum/ml-kem.js'),
+    import('@noble/curves/ed25519.js'),
+  ]);
+  return { ml_kem768, x25519 };
+}
+
+const isZero = (b: Uint8Array): boolean => b.every((x) => x === 0);
+
+/** A /a2/ fragment must be exactly 43 base64url characters (32 bytes). */
+export function parseRequestFragment(fragment: string): Bytes | null {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(fragment)) return null;
+  const R = unb64u(fragment);
+  return R.length === 32 ? R : null;
+}
+
 /** The request link's key R gives the note's key and the token that lets its holder answer (never read). */
-export async function deriveAsk(id: string, R: Uint8Array): Promise<AskKeys> {
-  if (R.length !== 16) throw new Error('request key must be 16 bytes');
-  const prk = await extract(utf8(`${VERSION}/ask/${id}`), R);
+export async function deriveAskV2(id: string, R: Uint8Array): Promise<AskKeysV2> {
+  if (R.length !== 32) throw new Error('request key must be 32 bytes');
+  const prk = await extract(utf8(`${REQ_VERSION}/ask/${id}`), R);
   const answerToken = await expand(prk, 'answer');
   return { askKey: await expand(prk, 'ask'), answerToken, answerHash: await sha256Hex(answerToken) };
 }
 
-const P256 = { name: 'ECDH', namedCurve: 'P-256' } as const;
-
-/** The requester's key pair: the private half as a JWK (kept in the account vault), the public half as the 65-byte
- *  uncompressed point (inside the note). */
-export async function newRequestKey(): Promise<{ jwk: JsonWebKey; Q: Bytes }> {
-  const pair = await subtle.generateKey(P256, true, ['deriveBits']) as CryptoKeyPair;
-  return { jwk: await subtle.exportKey('jwk', pair.privateKey), Q: new Uint8Array(await subtle.exportKey('raw', pair.publicKey)) };
+async function gcmSeal(key: Uint8Array, nonce: Uint8Array, plaintext: Uint8Array, aad: Uint8Array): Promise<Bytes> {
+  const k = await aesKey(key, ['encrypt']);
+  return new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonce as Bytes, additionalData: aad as Bytes }, k, plaintext as Bytes));
 }
 
-async function answerKey(id: string, sid: string, z: Uint8Array, E: Uint8Array, Q: Uint8Array): Promise<Bytes> {
-  return expand(await extract(utf8(`${VERSION}/answer/${id}/${sid}`), concat(z, E, Q)), 'answer');
+async function gcmOpen(key: Uint8Array, nonce: Uint8Array, ciphertext: Uint8Array, aad: Uint8Array): Promise<Bytes> {
+  const k = await aesKey(key, ['decrypt']);
+  return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: nonce as Bytes, additionalData: aad as Bytes }, k, ciphertext as Bytes));
 }
 
-const ecdh = async (priv: CryptoKey, pubRaw: Uint8Array) => new Uint8Array(await subtle.deriveBits(
-  { name: 'ECDH', public: await subtle.importKey('raw', pubRaw as Bytes, P256, false, []) }, priv, 256));
+const askAad = (id: string) => utf8(`${REQ_VERSION}|ask|${id}`);
 
-/** The answer's link key K, encrypted to the requester's public key Q: only their private key opens it. */
-export async function wrapAnswer(id: string, sid: string, K: Uint8Array, Q: Uint8Array): Promise<string> {
-  if (Q.length !== 65) throw new Error('not a P-256 public key');
-  const e = await subtle.generateKey(P256, true, ['deriveBits']) as CryptoKeyPair;
-  const E = new Uint8Array(await subtle.exportKey('raw', e.publicKey));
-  const key = await answerKey(id, sid, await ecdh(e.privateKey, Q), E, Q);
-  return b64u(concat(E, unb64u(await sealBlob(key, 'answer', `${id}|${sid}`, K))));
+export async function sealAskV2(askKey: Uint8Array, id: string, plaintext: Uint8Array, nonce: Uint8Array = random(12)): Promise<string> {
+  return b64u(concat(nonce, await gcmSeal(askKey, nonce, plaintext, askAad(id))));
 }
 
-export async function unwrapAnswer(id: string, sid: string, jwk: JsonWebKey, answerCt: string): Promise<Bytes> {
+export async function openAskV2(askKey: Uint8Array, id: string, blob: string): Promise<Bytes> {
+  const raw = unb64u(blob);
+  if (raw.length < 12 + TAG) throw new Error('not an ask blob');
+  return gcmOpen(askKey, raw.slice(0, 12), raw.slice(12), askAad(id));
+}
+
+/** Derive the public halves of a request key. */
+export async function requestPublicV2(key: RequestKeyV2): Promise<RequestPubV2> {
+  if (key.v !== 2) throw new Error('not a v2 request key');
+  const x = unb64u(key.x);
+  const k = unb64u(key.k);
+  if (x.length !== 32 || k.length !== 64) throw new Error('bad request key');
+  const { ml_kem768, x25519 } = await pq();
+  const kp = ml_kem768.keygen(k);
+  return { x: new Uint8Array(x25519.getPublicKey(x)), k: new Uint8Array(kp.publicKey) };
+}
+
+/** A fresh request key pair: the seeds are kept, the public halves go inside the ask blob. */
+export async function newRequestKeyV2(): Promise<{ key: RequestKeyV2; pub: RequestPubV2 }> {
+  const key: RequestKeyV2 = { v: 2, x: b64u(random(32)), k: b64u(random(64)) };
+  return { key, pub: await requestPublicV2(key) };
+}
+
+export interface AnswerWrapInputs {
+  exSeed: Bytes; // ephemeral X25519 seed
+  ssPq: Bytes; // ML-KEM shared secret
+  ct: Bytes; // ML-KEM ciphertext
+  nonce?: Uint8Array;
+}
+
+/** The byte-exact wrap, with the ephemeral/ML-KEM values supplied (vectors and tests). Production uses wrapAnswerV2. */
+export async function wrapAnswerV2With(id: string, sid: string, K: Uint8Array, pub: RequestPubV2, o: AnswerWrapInputs): Promise<string> {
+  if (K.length !== 16) throw new Error('link key must be 16 bytes');
+  if (pub.x.length !== 32 || pub.k.length !== 1184) throw new Error('bad requester public key');
+  if (o.exSeed.length !== 32 || o.ssPq.length !== 32 || o.ct.length !== 1088) throw new Error('bad answer wrap inputs');
+  const { x25519 } = await pq();
+  const exPub = new Uint8Array(x25519.getPublicKey(o.exSeed));
+  const ssX = new Uint8Array(x25519.getSharedSecret(o.exSeed, pub.x));
+  if (isZero(ssX)) throw new Error('all-zero X25519 shared secret');
+  const binding = await sha256(concat(pub.x, pub.k, exPub, o.ct));
+  const transcript = concat(utf8(`${REQ_VERSION}|answer|${id}|${sid}|`), binding);
+  const prk = await extract(await sha256(transcript), concat(ssX, o.ssPq));
+  const wrapKey = await expand(prk, 'answer');
+  const nonce = o.nonce ?? random(12);
+  const sealed = await gcmSeal(wrapKey, nonce, K, transcript);
+  return b64u(concat(new Uint8Array([2]), exPub, o.ct, nonce, sealed));
+}
+
+/** The answer's link key K, encrypted to the requester's X25519 + ML-KEM-768 public key. */
+export async function wrapAnswerV2(id: string, sid: string, K: Uint8Array, pub: RequestPubV2): Promise<string> {
+  if (pub.k.length !== 1184) throw new Error('bad requester public key');
+  const { ml_kem768 } = await pq();
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(pub.k);
+  return wrapAnswerV2With(id, sid, K, pub, {
+    exSeed: random(32),
+    ssPq: new Uint8Array(sharedSecret),
+    ct: new Uint8Array(cipherText),
+  });
+}
+
+export async function unwrapAnswerV2(id: string, sid: string, key: RequestKeyV2, answerCt: string): Promise<Bytes> {
+  if (key.v !== 2) throw new Error('not a v2 request key');
   const raw = unb64u(answerCt);
-  const E = raw.slice(0, 65);
-  const Q = concat(new Uint8Array([4]), unb64u(jwk.x ?? ''), unb64u(jwk.y ?? ''));
-  const d = await subtle.importKey('jwk', jwk, P256, false, ['deriveBits']);
-  const key = await answerKey(id, sid, await ecdh(d, E), E, Q);
-  return openBlob(key, 'answer', `${id}|${sid}`, b64u(raw.slice(65)));
+  if (raw.length !== 1 + 32 + 1088 + 12 + TAG + 16 || raw[0] !== 0x02) throw new Error('not a v2 answer');
+  const exPub = raw.slice(1, 33);
+  const ct = raw.slice(33, 1121);
+  const nonce = raw.slice(1121, 1133);
+  const sealed = raw.slice(1133);
+  const x = unb64u(key.x);
+  const k = unb64u(key.k);
+  if (x.length !== 32 || k.length !== 64) throw new Error('bad request key');
+  const { ml_kem768, x25519 } = await pq();
+  const kp = ml_kem768.keygen(k);
+  const xPub = new Uint8Array(x25519.getPublicKey(x));
+  const kPub = new Uint8Array(kp.publicKey);
+  const ssX = new Uint8Array(x25519.getSharedSecret(x, exPub));
+  if (isZero(ssX)) throw new Error('all-zero X25519 shared secret');
+  const ssPq = new Uint8Array(ml_kem768.decapsulate(ct, kp.secretKey));
+  const binding = await sha256(concat(xPub, kPub, exPub, ct));
+  const transcript = concat(utf8(`${REQ_VERSION}|answer|${id}|${sid}|`), binding);
+  const prk = await extract(await sha256(transcript), concat(ssX, ssPq));
+  const wrapKey = await expand(prk, 'answer');
+  const K = await gcmOpen(wrapKey, nonce, sealed, transcript);
+  if (K.length !== 16) throw new Error('not a link key');
+  return K;
 }

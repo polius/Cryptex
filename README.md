@@ -34,6 +34,7 @@ The server stores only ciphertext: it can't read the secret, its title or its fi
 - **Text and files.** Share passwords, notes, keys or whole files. Logins and keys are laid out clearly for the recipient.
 - **Know when it's opened.** See when each link was opened, and destroy it at any time.
 - **Ask for a secret.** Send someone a link to put a secret in, no account needed. Only you can open what they send.
+- **Post-quantum requests.** The answer's key is wrapped with hybrid X25519 + ML-KEM-768, so request links resist a future quantum computer. The old P-256 path is gone, with no classical fallback.
 - **Built for teams.** Invite your colleagues, set limits, add your logo and review an activity log that never contains secrets.
 
 ## Quick start
@@ -173,6 +174,7 @@ These can only lower the defaults: a larger value is ignored, with a warning in 
 ## Security
 
 - Secrets are encrypted in the browser with AES-GCM under keys derived from a 128-bit link key. Passphrases go through Argon2id. The format is in [docs/crypto.md](docs/crypto.md), with test vectors.
+- Request and answer key establishment is post-quantum hybrid (X25519 + ML-KEM-768, NIST FIPS 203). The old P-256 request path is removed, with no classical-only fallback. The share format itself is symmetric, so it has no asymmetric primitive for Shor's algorithm to break.
 - Opening a link page changes nothing: revealing takes a click, so link previews and scanners can't use up a secret.
 - Passwords never reach the server. Owners can't read, open or destroy other people's links.
 - A strict Content Security Policy, no third-party requests, and no tokens or contents in logs (and no IP addresses unless `LOG_IPS` is on).

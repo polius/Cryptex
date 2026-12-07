@@ -33,7 +33,7 @@ window.addEventListener('popstate', () => {
  *  reset link does too: those pages read their token once, as they load (screens/auth). */
 window.addEventListener('hashchange', () => {
   const path = location.pathname;
-  if (((path.startsWith('/s/') || path.startsWith('/a/')) && /^#[A-Za-z0-9_-]{22}$/.test(location.hash)) || ((path === '/invite' || path === '/reset') && location.hash.length > 1)) {
+  if (((path.startsWith('/s/') && /^#[A-Za-z0-9_-]{22}$/.test(location.hash)) || (path.startsWith('/a2/') && /^#[A-Za-z0-9_-]{43}$/.test(location.hash))) || ((path === '/invite' || path === '/reset') && location.hash.length > 1)) {
     location.reload();
   }
 });

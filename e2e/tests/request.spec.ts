@@ -16,7 +16,7 @@ async function ask(page: Page, note = ''): Promise<{ link: string; code: string 
   const link = (await page.locator('.linkbox .url .sr').textContent())!.trim();
   // Not renamed yet, so its title is its code: "Request KFX-49M".
   const code = (await page.locator('h1').textContent())!.trim().replace(/^Request /, '');
-  expect(link).toMatch(/\/a\/[0-9A-Za-z]{10}#[A-Za-z0-9_-]{22}$/);
+  expect(link).toMatch(/\/a2\/[0-9A-Za-z]{10}#[A-Za-z0-9_-]{43}$/);
   expect(code).toMatch(/^[0-9A-Z]{3}-[0-9A-Z]{3}$/);
   return { link, code };
 }
@@ -58,6 +58,15 @@ test('someone without an account answers once, with a passphrase, and only the r
   await page.locator('#pass').fill('copper-lantern-river-42');
   await page.getByRole('button', { name: /Reveal/ }).click();
   await expect(page.getByText('vpn-canary-7')).toBeVisible();
+});
+
+test('an old /a/ request link shows a retirement page and cannot answer', async ({ browser }) => {
+  const r = await stranger(browser);
+  // A v1 link: 22-character fragment, no key is read and no request is opened.
+  await r.page.goto('/a/Abc123defG#AAAAAAAAAAAAAAAAAAAAAA');
+  await expect(r.page.getByRole('heading', { name: 'This request link is retired' })).toBeVisible();
+  await expect(r.page.getByText(/post-quantum/)).toBeVisible();
+  await expect(r.page.getByRole('button', { name: 'Send securely' })).toHaveCount(0);
 });
 
 test('destroying a request closes its link', async ({ browser }) => {
