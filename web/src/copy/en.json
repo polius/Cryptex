@@ -300,6 +300,11 @@
     "here_title": "You answered this request",
     "here_body": "You answered it here on {date}. You can close this page."
   },
+  "retired": {
+    "title": "This request link is retired",
+    "body": "Request links made before the switch to post-quantum encryption no longer work. Ask whoever sent it for a new link.",
+    "safe": "Nothing was sent, and nothing here is readable by anyone else."
+  },
   "reveal": {
     "sealed": "Sealed",
     "needs_passphrase": "Needs a passphrase",
@@ -524,6 +529,7 @@
     "server": "Server · {section}",
     "sealed": "Sealed secret",
     "request": "Request",
+    "request_retired": "Request link retired",
     "link": "Link",
     "setup": "Set up",
     "invite": "Invite",

@@ -103,6 +103,7 @@ const Reset = lazy(() => import('./screens/auth/Reset').then((m) => m.Reset));
 const Invite = lazy(() => import('./screens/auth/Invite').then((m) => m.Invite));
 const DemoLimit = lazy(() => import('./screens/misc').then((m) => m.DemoLimit));
 const Privacy = lazy(() => import('./screens/misc').then((m) => m.Privacy));
+const RetiredRequest = lazy(() => import('./screens/misc').then((m) => m.RetiredRequest));
 const OverviewSection = lazy(() => import('./screens/server/Sections').then((m) => m.OverviewSection));
 const AccessSection = lazy(() => import('./screens/server/Sections').then((m) => m.AccessSection));
 const LimitsSection = lazy(() => import('./screens/server/Sections').then((m) => m.LimitsSection));
@@ -115,7 +116,9 @@ function Screen() {
   let m: Record<string, string> | null;
   // Recipient routes work whatever the server's setup or access state.
   if ((m = match('/s/:id', path))) return isId(m.id) ? <Reveal id={m.id} /> : <NotFoundBody />;
-  if ((m = match('/a/:id', path))) return isId(m.id) ? <Answer id={m.id} /> : <NotFoundBody />;
+  if ((m = match('/a2/:id', path))) return isId(m.id) ? <Answer id={m.id} /> : <NotFoundBody />;
+  // v1 request links used the retired classical envelope; there is no decrypt path.
+  if ((m = match('/a/:id', path))) return isId(m.id) ? <RetiredRequest /> : <NotFoundBody />;
   if (path === '/privacy') return <Privacy />;
   if (c.setup_needed) {
     if (path !== '/setup') {
@@ -186,7 +189,7 @@ function App() {
   // account prompts over it. Nor on
   // the pages that sign someone in (maybe someone else): unlocking or the reset notice would ask for the password
   // being replaced there, or cancel the very link in use.
-  const account = c.signed_in && !path.startsWith('/s/') && !path.startsWith('/a/') && !SIGN_IN_PAGES.has(path);
+  const account = c.signed_in && !path.startsWith('/s/') && !path.startsWith('/a/') && !path.startsWith('/a2/') && !SIGN_IN_PAGES.has(path);
   return (
     <>
       <Boundary key={path}><Screen /></Boundary>
@@ -210,7 +213,7 @@ async function boot() {
   } else {
     try {
       await loadConfig();
-      if (!location.pathname.startsWith('/s/') && !location.pathname.startsWith('/a/')) countLinks();
+      if (!location.pathname.startsWith('/s/') && !location.pathname.startsWith('/a/') && !location.pathname.startsWith('/a2/')) countLinks();
     } catch {
       bootError.value = 'offline';
     }

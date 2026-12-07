@@ -324,11 +324,11 @@ function Gone({ reason, at, opened }: { reason: string; at?: string; opened?: bo
   );
 }
 
-/** Nothing at this address: the same card as a link that's gone. A link's address (/s/, /a/) keeps the recipient's
- *  header; anywhere else, someone signed in (or in the demo) keeps the app's. */
+/** Nothing at this address: the same card as a link that's gone. A link's address (/s/, /a/, /a2/) keeps the
+ *  recipient's header; anywhere else, someone signed in (or in the demo) keeps the app's. */
 export function NotFoundBody() {
   const c = config.value;
-  const app = !/^\/[sa]\//.test(location.pathname) && !!(c?.signed_in || c?.demo);
+  const app = !/^\/(s|a2?)\//.test(location.pathname) && !!(c?.signed_in || c?.demo);
   return (
     <Page header={app ? <AppHeader /> : <RecipientHeader />}>
       <main class="main narrow" id="main">

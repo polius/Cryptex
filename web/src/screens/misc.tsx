@@ -1,14 +1,29 @@
-/** G2 demo limit, privacy notice, and the not-found page for unknown routes. */
+/** G2 demo limit, privacy notice, the retired v1 request page, and the not-found page for unknown routes. */
 import { useEffect, useState } from 'preact/hooks';
 import { shortDuration } from '../lib/format';
 import { rich, t } from '../lib/i18n';
 import { navigate } from '../lib/router';
 import { cfg, loadConfig } from '../lib/state';
 import { H1, useTick } from '../ui/bits';
-import { AppHeader, host, Page } from '../ui/chrome';
+import { AppHeader, host, Page, RecipientHeader } from '../ui/chrome';
 import { Icon } from '../ui/icons';
 
 const SETUP_GUIDE = 'https://github.com/polius/cryptex#quick-start';
+
+/** /a/:id from before request links switched to X25519 + ML-KEM. Static on purpose: no key is read and no request
+ *  is opened, because the v1 format is retired (docs/crypto.md §4). */
+export function RetiredRequest() {
+  return (
+    <Page header={<RecipientHeader />}>
+      <main class="main" id="main" style="padding-top:72px">
+        <span class="avatar big warn" aria-hidden="true"><Icon name="clock" size="lg" /></span>
+        <H1>{t('retired.title')}</H1>
+        <p class="lede">{t('retired.body')}</p>
+        <p class="muted small">{t('retired.safe')}</p>
+      </main>
+    </Page>
+  );
+}
 
 export function DemoLimit() {
   useTick(30_000);

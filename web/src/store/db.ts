@@ -2,6 +2,7 @@
  * IndexedDB `cryptex` (schema version 3): links sent while not signed in, preferences, and per account this
  * browser's locked copy of the vault key. Link keys are kept only until an item reaches a final status.
  */
+import type { RequestKeyV2 } from '../crypto/format';
 
 export interface StoredReceipt {
   id: string;
@@ -20,7 +21,7 @@ export interface StoredReceipt {
   label?: string;             // the sender's own name for it (Rename); never sent anywhere
   hint?: string;              // a default name when there's no title: the field names, or the first file name
   kind?: 'request';           // "Ask for a secret": `link` is the request link, `key` the private key its answer is
-  key?: JsonWebKey;           // encrypted to
+  key?: RequestKeyV2;         // encrypted to
   note?: string;              // a request's note, as sent with it: shown again when its answer is opened
 }
 

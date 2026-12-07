@@ -21,7 +21,7 @@ from .receipts import Lookup, status_request
 from .secrets import largest_secret, manifest_cap, unique_id
 
 router = APIRouter()
-ASK_MAX = 8 * 1024  # the encrypted note (1000 characters at most) and public key
+ASK_MAX = 16 * 1024  # the encrypted note (1000 characters at most) and v2 public keys
 
 
 class CreateRequest(Body):

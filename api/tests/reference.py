@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cryptex crypto format v1 — reference implementation.
+Cryptex crypto format — reference implementation (share format v1, request/answer format v2).
 
 This file is normative together with docs/crypto.md: when the two disagree,
 fix the document. Run it to regenerate docs/vectors.json and to self-test:
@@ -112,35 +112,94 @@ def check_files(manifest, plain):
     if used != set(plain) - {0}:
         raise ValueError("a stream isn't in the manifest")
 
-# ---------------------------------------------------------------- §4 requests
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+# ---------------------------------------------------------------- §4 requests (v2: X25519 + ML-KEM-768)
+from cryptography.hazmat.primitives.asymmetric import mlkem, x25519
 
-def derive_ask(request_id: str, R: bytes):
-    assert len(R) == 16
-    prk = extract(VERSION + b"/ask/" + request_id.encode(), R)
+REQ_VERSION = b"cryptex/v2"
+# The reference vector needs a deterministic ML-KEM ciphertext, but encapsulation is randomized and pyca does not
+# expose its message. These are made once from the vector's key seed and then decapsulated to prove they pair.
+MLKEM_CT = bytes.fromhex(
+    "67022c97eb7d9800a7dbe8bb829e9ba9a513b0197ccd2272e9b8d9c15e790bdd4f1973c42e1548854865333f611c4492"
+    "cd9d0f33070318171d1180eac84e04e5ab19344f992fd6f2a6c3cca9ac9a4dd66fb57f870accc7a12fb09f6363de0a978"
+    "d524e6ad14577f616c13c14bb5827bb6165c139845325c66b235eb1ef174cd9c8163c6ff58c6e3827afd3d3a3ed42d7c8"
+    "0881dbaeea5e0ba7b1561b4f07079a186e7098d37c081a625706a8cdfc3907af8a5c1179f94b7f657eb31e801ac3fd544"
+    "331471ca68ae62ae5e22324c842df9328eb5ad8693ce2a54826712d8e93083536a81742b662369ee1bd05ec9d11c24a3"
+    "638fe2e9118d043be3343c2575fa10202fb0717b37e5e9d70af0c0c809e6fab49b3e6549bec662a2c1c14461bceab65da"
+    "ceb94d7e8904ce854db267a585c91304f7036fc3a17209e03ab0099a20b1db281df1f782fd4c840a767aaeb4aae5ac35"
+    "f7a72fc287b14d451fc962ea469cc0f909cdef2979fb911ec9be68d0d3d225ea1e7672ebbf843386370a50a90e3eb5da"
+    "35248ddd872cca690fddad47f7d7504b2e330f28734ad0afa28a01c772873c5ba6a7a1537e3414c07c55b17505ca0f35"
+    "6153389eb15b83192e4358ce54869ebf63ae6161613f193b1cecceff8ceecec57649a0d6a2d17954f362d0ea8cec0e0c"
+    "cbce53ea74ca454b6f59d9ffc75b2f000fe9428debb29d2ff14149094e0815b9491c9951984fd27fe9502d2aa3b53e908"
+    "c864dd11d8ffabdeea70cbf98d2e150611f0f89ee7e9cde0e28bcc70994f7f3534755a716121cdc6e37d7b650590e9a3"
+    "28d108c9ab06f7237d38a8524b153bc276f1fdd25579669016aab8ccaa6e86307c1151d4f34a36f329fcbcc301537aff"
+    "de594ffa15bb4b8b186ebed49f79181407e51dececaefd6b38e15ec5be0d27dd0d8fc6be8ffa0e4e5fad82deb78e3c11"
+    "891780e8fb8abc64a113e44eb5e6786c8d15354c785300c74be24653c16c7458e131dae1ad472c294800641a0f4727d8"
+    "5e1fa2c791ecffea84ab1b00107a3ce2d9fb04267195442575c9aed09166b6542f2dcd7b382605e6e2521f3fd9bfaa0"
+    "fc1adadc585cda613b277849e87f9fa8f841e6dd397d9ec0e2f07ea8d1b3c7bd2533880be388273c11df01746d307d1a"
+    "ea60fb5c45c881b87aee52fe40c5bf1db9ca5d866d8b3039d58cfaa9c5eeb1265d10366baa850a3337edf4428b5f3a1"
+    "3e0f4b0700787c56c455dadf2861ee31175866254dfed89e99fd6aaecc916ae5105fc075c810f6dc787765d904a05d2"
+    "0875e7b3f5b3a9e119eb7f94277a153df3c11ec4981fc4d96082a000aa1e27003f11031d55284bf1d095ecb25ee0574"
+    "f3e0362ede51a556536f71f3115be7a4bdd61617f3abfc5ef95191844a4f64cd5d703f0f565b93f36f28e0e5c1495a9"
+    "d2e6347f8962d32b09fa675a24662094888eab69847a3d6464b9f3b1153319e7100b37e1667e786ff31adc8a492ce76"
+    "e508fae9a88afa39260d114b7c4ee2ce15382193ce7acb432712ebd07923ac3ab")
+MLKEM_SS = bytes.fromhex("9898fc505a5945c702c4fb83f4e091b316a1f45a5b52584622aa01a5c686f22e")
+
+def derive_ask_v2(request_id: str, R: bytes):
+    assert len(R) == 32
+    prk = extract(REQ_VERSION + b"/ask/" + request_id.encode(), R)
     token = expand(prk, "answer")
     return {"ask_key": expand(prk, "ask"), "answer_token": token, "answer_hash": sha256_hex(token)}
 
-def raw_public(key) -> bytes:
-    return key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+def x25519_public(seed: bytes) -> bytes:
+    return x25519.X25519PrivateKey.from_private_bytes(seed).public_key().public_bytes_raw()
 
-def _answer_key(request_id: str, secret_id: str, z: bytes, E: bytes, Q: bytes) -> bytes:
-    return expand(extract(VERSION + b"/answer/" + f"{request_id}/{secret_id}".encode(), z + E + Q), "answer")
+def mlkem_public(seed: bytes) -> bytes:
+    return mlkem.MLKEM768PrivateKey.from_seed_bytes(seed).public_key().public_bytes_raw()
 
-def wrap_answer(request_id: str, secret_id: str, K: bytes, Q: bytes, e=None, nonce: bytes | None = None) -> str:
-    """The answer's link key K, encrypted to the requester's public key Q (65 bytes, uncompressed)."""
-    e = e or ec.generate_private_key(ec.SECP256R1()); E = raw_public(e)
-    z = e.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), Q))
-    nonce = nonce or os.urandom(12)
-    aad = VERSION + b"|answer|" + f"{request_id}|{secret_id}".encode()
-    return b64u(E + nonce + AESGCM(_answer_key(request_id, secret_id, z, E, Q)).encrypt(nonce, K, aad))
+def _ask_aad(request_id: str) -> bytes:
+    return REQ_VERSION + b"|ask|" + request_id.encode()
 
-def unwrap_answer(request_id: str, secret_id: str, d, answer_ct: str) -> bytes:
-    raw = unb64u(answer_ct); E, nonce, ct = raw[:65], raw[65:77], raw[77:]
-    z = d.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), E))
-    aad = VERSION + b"|answer|" + f"{request_id}|{secret_id}".encode()
-    return AESGCM(_answer_key(request_id, secret_id, z, E, raw_public(d))).decrypt(nonce, ct, aad)
+def seal_ask_v2(ask_key: bytes, request_id: str, plaintext: bytes, nonce: bytes) -> str:
+    return b64u(nonce + AESGCM(ask_key).encrypt(nonce, plaintext, _ask_aad(request_id)))
+
+def open_ask_v2(ask_key: bytes, request_id: str, blob: str) -> bytes:
+    raw = unb64u(blob)
+    return AESGCM(ask_key).decrypt(raw[:12], raw[12:], _ask_aad(request_id))
+
+def wrap_answer_v2(request_id: str, secret_id: str, K: bytes, x_pub: bytes, k_pub: bytes,
+                   ex_seed: bytes, ct: bytes, ss_pq: bytes, nonce: bytes) -> str:
+    """The answer's link key K, encrypted to the requester's X25519 + ML-KEM-768 public keys."""
+    assert len(K) == 16 and len(x_pub) == 32 and len(k_pub) == 1184 and len(ct) == 1088
+    ex = x25519.X25519PrivateKey.from_private_bytes(ex_seed)
+    ex_pub = ex.public_key().public_bytes_raw()
+    ss_x = ex.exchange(x25519.X25519PublicKey.from_public_bytes(x_pub))
+    if ss_x == b"\x00" * 32:
+        raise ValueError("all-zero X25519 shared secret")
+    transcript = REQ_VERSION + b"|answer|" + f"{request_id}|{secret_id}|".encode() + hashlib.sha256(x_pub + k_pub + ex_pub + ct).digest()
+    prk = extract(hashlib.sha256(transcript).digest(), ss_x + ss_pq)
+    key = expand(prk, "answer")
+    return b64u(b"\x02" + ex_pub + ct + nonce + AESGCM(key).encrypt(nonce, K, transcript))
+
+def wrap_answer_v2_fresh(request_id: str, secret_id: str, K: bytes, x_pub: bytes, k_pub: bytes,
+                         nonce: bytes | None = None) -> str:
+    """Encapsulate a fresh ML-KEM secret and ephemeral X25519 key, as the answer page does."""
+    ss_pq, ct = mlkem.MLKEM768PublicKey.from_public_bytes(k_pub).encapsulate()
+    return wrap_answer_v2(request_id, secret_id, K, x_pub, k_pub, os.urandom(32), ct, ss_pq, nonce or os.urandom(12))
+
+def unwrap_answer_v2(request_id: str, secret_id: str, x_seed: bytes, k_seed: bytes, answer_ct: str) -> bytes:
+    raw = unb64u(answer_ct)
+    if len(raw) != 1 + 32 + 1088 + 12 + 16 + 16 or raw[0] != 2:
+        raise ValueError("not a v2 answer")
+    ex_pub, ct, nonce, sealed = raw[1:33], raw[33:1121], raw[1121:1133], raw[1133:]
+    x = x25519.X25519PrivateKey.from_private_bytes(x_seed)
+    kp = mlkem.MLKEM768PrivateKey.from_seed_bytes(k_seed)
+    ss_x = x.exchange(x25519.X25519PublicKey.from_public_bytes(ex_pub))
+    if ss_x == b"\x00" * 32:
+        raise ValueError("all-zero X25519 shared secret")
+    ss_pq = kp.decapsulate(ct)
+    transcript = REQ_VERSION + b"|answer|" + f"{request_id}|{secret_id}|".encode() + hashlib.sha256(x.public_key().public_bytes_raw() + mlkem_public(k_seed) + ex_pub + ct).digest()
+    prk = extract(hashlib.sha256(transcript).digest(), ss_x + ss_pq)
+    return AESGCM(expand(prk, "answer")).decrypt(nonce, sealed, transcript)
 
 # ---------------------------------------------------------------- vectors
 def det(label: str, n: int) -> bytes:
@@ -220,19 +279,30 @@ def build():
             {"name": "items isn't a list", "manifest": {"v": 1, "items": {}}, "sizes": {}},
             {"name": "not an object", "manifest": None, "sizes": {}}]}
 
-    rid = "Rq7Bn2xK4m"; R = det("R", 16); a = derive_ask(rid, R)
-    d_req = ec.derive_private_key(int.from_bytes(det("requester", 32), "big"), ec.SECP256R1())
-    e_eph = ec.derive_private_key(int.from_bytes(det("ephemeral", 32), "big"), ec.SECP256R1())
-    Q = raw_public(d_req); an = det("ask-nonce", 12); wn = det("answer-nonce", 12)
-    ask_pt = json.dumps({"key": b64u(Q)}, separators=(",", ":")).encode()
-    nums = d_req.private_numbers()
-    V["cases"]["request"] = {"id": rid, "R": R.hex(), "link": f"https://vault.example/a/{rid}#{b64u(R)}",
+    rid = "Rq7Bn2xK4m"; R = det("v2-R", 32); a = derive_ask_v2(rid, R)
+    x_seed = det("v2-requester-x", 32)
+    k_seed = det("v2-requester-k1", 32) + det("v2-requester-k2", 32)
+    x_pub, k_pub = x25519_public(x_seed), mlkem_public(k_seed)
+    # The fixed ML-KEM pair must belong to this key, or the answer would not open.
+    assert mlkem.MLKEM768PrivateKey.from_seed_bytes(k_seed).decapsulate(MLKEM_CT) == MLKEM_SS
+    an = det("v2-ask-nonce", 12); wn = det("v2-answer-nonce", 12)
+    ask_pt = json.dumps({"v": 2, "x": b64u(x_pub), "k": b64u(k_pub)}, separators=(",", ":")).encode()
+    V["cases"]["request_v2"] = {
+        "id": rid, "R": R.hex(), "link": f"https://vault.example/a2/{rid}#{b64u(R)}",
+        "x_seed": x_seed.hex(), "k_seed": k_seed.hex(), "x_pub": x_pub.hex(), "k_pub": k_pub.hex(),
         "ask_key": a["ask_key"].hex(), "answer_token_b64u": b64u(a["answer_token"]), "answer_hash": a["answer_hash"],
-        "ask_nonce": an.hex(), "ask_plaintext": ask_pt.decode(), "ask_ct_b64u": seal_blob(a["ask_key"], "ask", rid, ask_pt, an),
-        "requester_jwk": {"kty": "EC", "crv": "P-256", "d": b64u(nums.private_value.to_bytes(32, "big")),
-                          "x": b64u(nums.public_numbers.x.to_bytes(32, "big")), "y": b64u(nums.public_numbers.y.to_bytes(32, "big"))},
-        "answer_id": sid, "answer_K": K.hex(), "answer_nonce": wn.hex(),
-        "answer_ct_b64u": wrap_answer(rid, sid, K, Q, e_eph, wn)}
+        "ask_nonce": an.hex(), "ask_plaintext": ask_pt.decode(), "ask_ct_b64u": seal_ask_v2(a["ask_key"], rid, ask_pt, an),
+        "answer_id": sid, "answer_K": K.hex(), "ephemeral_seed": det("v2-ephemeral-x", 32).hex(),
+        "mlkem_ct": MLKEM_CT.hex(), "mlkem_ss": MLKEM_SS.hex(), "answer_nonce": wn.hex(),
+        "answer_ct_b64u": wrap_answer_v2(rid, sid, K, x_pub, k_pub, det("v2-ephemeral-x", 32), MLKEM_CT, MLKEM_SS, wn)}
+    raw = unb64u(V["cases"]["request_v2"]["answer_ct_b64u"])
+    V["cases"]["request_v2_must_fail"] = [
+        {"name": "wrong format tag", "id": rid, "answer_id": sid, "answer_ct_b64u": b64u(b"\x03" + raw[1:])},
+        {"name": "truncated", "id": rid, "answer_id": sid, "answer_ct_b64u": b64u(raw[:-1])},
+        {"name": "all-zero ephemeral public key", "id": rid, "answer_id": sid,
+         "answer_ct_b64u": b64u(raw[:1] + b"\x00" * 32 + raw[33:])},
+        {"name": "another request", "id": "XXXXXXXXXX", "answer_id": sid, "answer_ct_b64u": V["cases"]["request_v2"]["answer_ct_b64u"]},
+        {"name": "another answer", "id": rid, "answer_id": "XXXXXXXXXX", "answer_ct_b64u": V["cases"]["request_v2"]["answer_ct_b64u"]}]
 
     V["cases"]["link_must_fail"] = [{"name": "key cut by a chat app", "fragment": b64u(K)[:14], "reason": "not 22 base64url characters"},
                                     {"name": "missing fragment", "fragment": "", "reason": "no key"}]
@@ -269,11 +339,20 @@ def verify(V):
             raise AssertionError("must fail: " + f["name"])
         except ValueError:
             pass
-    q = c["request"]; a = derive_ask(q["id"], bytes.fromhex(q["R"]))
+    q = c["request_v2"]; a = derive_ask_v2(q["id"], bytes.fromhex(q["R"]))
     assert a["ask_key"].hex() == q["ask_key"] and a["answer_hash"] == q["answer_hash"]
-    assert open_blob(a["ask_key"], "ask", q["id"], q["ask_ct_b64u"]).decode() == q["ask_plaintext"]
-    d_req = ec.derive_private_key(int.from_bytes(unb64u(q["requester_jwk"]["d"]), "big"), ec.SECP256R1())
-    assert unwrap_answer(q["id"], q["answer_id"], d_req, q["answer_ct_b64u"]).hex() == q["answer_K"]
+    assert open_ask_v2(a["ask_key"], q["id"], q["ask_ct_b64u"]).decode() == q["ask_plaintext"]
+    assert x25519_public(bytes.fromhex(q["x_seed"])).hex() == q["x_pub"]
+    assert mlkem_public(bytes.fromhex(q["k_seed"])).hex() == q["k_pub"]
+    assert unwrap_answer_v2(q["id"], q["answer_id"], bytes.fromhex(q["x_seed"]), bytes.fromhex(q["k_seed"]),
+                            q["answer_ct_b64u"]).hex() == q["answer_K"]
+    for f in c["request_v2_must_fail"]:
+        try:
+            unwrap_answer_v2(f["id"], f["answer_id"], bytes.fromhex(q["x_seed"]), bytes.fromhex(q["k_seed"]),
+                             f["answer_ct_b64u"])
+            raise AssertionError("must fail: " + f["name"])
+        except (InvalidTag, ValueError):
+            pass
     pp = c["passphrase"]
     got = derive_passphrase(sid, K, pp["passphrase"], bytes.fromhex(pp["salt"]))
     assert got["passcheck_hash"] == pp["passcheck_hash"] and got["content_key"].hex() == pp["content_key"]

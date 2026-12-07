@@ -2,7 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { assemble, checkStreams } from '../flows/reveal';
 import V from '../../../docs/vectors.json';
-import { b64u, deriveAsk, deriveLink, derivePassphrase, fromUtf8, hex, newRequestKey, openBlob, parseLinkFragment, sealBlob, streamDecrypt, streamEncrypt, unb64u, unhex, unwrapAnswer, utf8, wrapAnswer } from './format';
+import * as format from './format';
+import { b64u, deriveAskV2, deriveLink, derivePassphrase, fromUtf8, hex, newRequestKeyV2, openAskV2, openBlob, parseLinkFragment, parseRequestFragment, random, requestPublicV2, sealAskV2, sealBlob, streamDecrypt, streamEncrypt, unb64u, unhex, unwrapAnswerV2, utf8, wrapAnswerV2, wrapAnswerV2With } from './format';
 
 const c = V.cases;
 
@@ -95,30 +96,66 @@ describe('passphrase', () => {
   }, 20000);
 });
 
-describe('asking for a secret (§4)', () => {
-  const q = c.request;
+describe('asking for a secret (§4, v2: X25519 + ML-KEM-768)', () => {
+  const q = c.request_v2;
+  const key = { v: 2 as const, x: b64u(unhex(q.x_seed)), k: b64u(unhex(q.k_seed)) };
+
   it('derives the note key and answer token, and opens the note', async () => {
-    const a = await deriveAsk(q.id, unhex(q.R));
+    const a = await deriveAskV2(q.id, unhex(q.R));
     expect(hex(a.askKey)).toBe(q.ask_key);
     expect(b64u(a.answerToken)).toBe(q.answer_token_b64u);
     expect(a.answerHash).toBe(q.answer_hash);
-    expect(await sealBlob(a.askKey, 'ask', q.id, utf8(q.ask_plaintext), unhex(q.ask_nonce))).toBe(q.ask_ct_b64u);
+    expect(await sealAskV2(a.askKey, q.id, utf8(q.ask_plaintext), unhex(q.ask_nonce))).toBe(q.ask_ct_b64u);
+    expect(fromUtf8(await openAskV2(a.askKey, q.id, q.ask_ct_b64u))).toBe(q.ask_plaintext);
     expect(q.link.endsWith('#' + b64u(unhex(q.R)))).toBe(true);
+    expect(parseRequestFragment(q.link.split('#')[1])).toEqual(unhex(q.R));
   });
 
-  it("opens the reference's answer with the requester's key", async () => {
-    expect(hex(await unwrapAnswer(q.id, q.answer_id, q.requester_jwk, q.answer_ct_b64u))).toBe(q.answer_K);
+  it('parses only a full 43-character fragment', () => {
+    const fragment = b64u(unhex(q.R));
+    expect(fragment).toHaveLength(43);
+    expect(parseLinkFragment(fragment)).toBeNull();
+    expect(parseRequestFragment(fragment.slice(0, 42))).toBeNull();
+    expect(parseRequestFragment(fragment + 'A')).toBeNull();
   });
 
-  it('wraps for the requester alone, bound to the request and the answer', async () => {
-    const mine = await newRequestKey();
-    const other = await newRequestKey();
-    const K = unhex(q.answer_K);
-    const ct = await wrapAnswer(q.id, q.answer_id, K, mine.Q);
-    expect(await unwrapAnswer(q.id, q.answer_id, mine.jwk, ct)).toEqual(K);
-    await expect(unwrapAnswer(q.id, q.answer_id, other.jwk, ct)).rejects.toThrow();
-    await expect(unwrapAnswer(q.id, 'XXXXXXXXXX', mine.jwk, ct)).rejects.toThrow();
-    expect(mine.Q.length).toBe(65);
-    expect(unb64u(mine.jwk.d!).length).toBe(32);
+  it('derives the public halves from the seeds', async () => {
+    const pub = await requestPublicV2(key);
+    expect(hex(pub.x)).toBe(q.x_pub);
+    expect(hex(pub.k)).toBe(q.k_pub);
+  });
+
+  it("reproduces the reference's ask blob and answer wrap", async () => {
+    const ct = await wrapAnswerV2With(q.id, q.answer_id, unhex(q.answer_K), { x: unhex(q.x_pub), k: unhex(q.k_pub) }, {
+      exSeed: unhex(q.ephemeral_seed), ssPq: unhex(q.mlkem_ss), ct: unhex(q.mlkem_ct), nonce: unhex(q.answer_nonce),
+    });
+    expect(ct).toBe(q.answer_ct_b64u);
+    expect(hex(await unwrapAnswerV2(q.id, q.answer_id, key, ct))).toBe(q.answer_K);
+  });
+
+  it('round-trips a fresh key, sealed to the requester alone', async () => {
+    const mine = await newRequestKeyV2();
+    const other = await newRequestKeyV2();
+    const K = random(16);
+    const ct = await wrapAnswerV2(q.id, q.answer_id, K, mine.pub);
+    expect(await unwrapAnswerV2(q.id, q.answer_id, mine.key, ct)).toEqual(K);
+    await expect(unwrapAnswerV2(q.id, q.answer_id, other.key, ct)).rejects.toThrow();
+    await expect(unwrapAnswerV2(q.id, 'XXXXXXXXXX', mine.key, ct)).rejects.toThrow();
+    await expect(unwrapAnswerV2('XXXXXXXXXX', q.answer_id, mine.key, ct)).rejects.toThrow();
+  });
+
+  it('rejects every must_fail answer', async () => {
+    const raw = unb64u(q.answer_ct_b64u);
+    expect(raw).toHaveLength(1165);
+    expect(raw[0]).toBe(2);
+    for (const f of c.request_v2_must_fail) {
+      await expect(unwrapAnswerV2(f.id, f.answer_id, key, f.answer_ct_b64u)).rejects.toThrow();
+    }
+  });
+
+  it('has no v1 request/answer code left', () => {
+    for (const gone of ['newRequestKey', 'wrapAnswer', 'unwrapAnswer', 'deriveAsk']) {
+      expect(format).not.toHaveProperty(gone);
+    }
   });
 });

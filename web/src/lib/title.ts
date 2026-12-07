@@ -8,7 +8,7 @@ export function pageTitle(path: string, brand: string): string {
     '/': 'app.nav_new', '/links': 'app.nav_links', '/signin': 'app.nav_signin', '/setup': 'titles.setup', '/invite': 'titles.invite',
     '/reset': 'titles.reset', '/account': 'app.menu_account', '/privacy': 'titles.privacy', '/demo/limit': 'titles.demo',
   };
-  const key = path.startsWith('/s/') ? 'titles.sealed' : path.startsWith('/a/') ? 'titles.request' : path.startsWith('/r/') ? 'titles.link' : fixed[path];
+  const key = path.startsWith('/s/') ? 'titles.sealed' : path.startsWith('/a2/') ? 'titles.request' : path.startsWith('/a/') ? 'titles.request_retired' : path.startsWith('/r/') ? 'titles.link' : fixed[path];
   const page = path.startsWith('/server') && server[path.slice('/server'.length)] !== undefined
     ? t('titles.server', { section: t(server[path.slice('/server'.length)]) }) : key ? t(key) : null;
   return page ? t('titles.page', { page, brand }) : brand;
