@@ -4,7 +4,7 @@ import pytest
 from conftest import anon, chunk_files
 from helpers import open_meta, pow_header, reveal, send
 
-from cryptex import db, jobs
+from cryptex import db, jobs, ratelimit
 
 
 def demo_send(c, **kw):
@@ -47,8 +47,9 @@ def test_demo_flow_and_quota(server):
     assert reset.endswith("T00:00:00Z")  # resets at midnight UTC
 
 
-def test_only_the_daily_quota_says_demo_day(server):
+def test_only_the_daily_quota_says_demo_day(server, monkeypatch):
     """Audit: any demo 429 (per minute, bytes, breakers) was shown as "you used today's 10 links"."""
+    monkeypatch.setattr(ratelimit, "now", lambda: 1_700_000_000)  # stay inside one minute window
     c = server(DEMO="true")
     for _ in range(5):
         demo_send(c)
